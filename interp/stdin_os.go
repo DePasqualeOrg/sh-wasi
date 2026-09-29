@@ -6,6 +6,7 @@
 package interp
 
 import (
+	"context"
 	"io"
 	"os"
 
@@ -76,3 +77,9 @@ func stdinTerminal(stdin stdinFile) (int, bool) {
 
 // yield does nothing, as goroutines are preempted here.
 func yield() {}
+
+// stageOutput is where a pipeline stage writes. The OS delivers SIGPIPE, or
+// EPIPE, for a real pipe, so the stage writes to it directly.
+func stageOutput(pw *os.File, stop context.CancelFunc) (out io.Writer, isBroken func() bool) {
+	return pw, func() bool { return false }
+}

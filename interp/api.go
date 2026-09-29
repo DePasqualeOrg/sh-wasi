@@ -163,6 +163,10 @@ type Runner struct {
 
 	lastExpandExit exitStatus // used to surface exit statuses while expanding fields
 
+	// stackBase is where this runner's goroutine stack began, under TinyGo's
+	// Wasm target; see [Runner.enter].
+	stackBase uintptr
+
 	// bgProcs holds all background shells spawned by this runner.
 	// As they run as goroutines rather than forked processes, they have
 	// goroutine PIDs; see [bgProc.id].
@@ -1354,6 +1358,7 @@ func (r *Runner) subshell(background bool) *Runner {
 		stmtDepth:  r.stmtDepth,
 		holds:      r.inheritedHolds(),
 		cmdSubst:   r.cmdSubst,
+		stackBase:  r.stackBase,
 	}
 	// Variables, funcs, and aliases might be modified. A subshell which
 	// does not run alongside the parent shell only copies them once it
@@ -1374,6 +1379,10 @@ func (r *Runner) subshell(background bool) *Runner {
 		r2.trapErr = r.trapErr
 	}
 	r2.dirStack = slices.Clone(r.dirStack)
+	if background {
+		// It runs on a goroutine stack of its own; see [Runner.enter].
+		r2.stackBase = 0
+	}
 	r2.fillExpandConfig(r.ectx)
 	r2.didReset = true
 	return r2
