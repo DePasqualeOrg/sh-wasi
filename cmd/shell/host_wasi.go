@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -307,12 +308,11 @@ func hostExecHandler(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	}
 }
 
-// openHandler opens /dev/null as a null device, and /dev/stdin, /dev/stdout
-// and /dev/stderr as the shell's current standard streams. The runtime's
-// /dev holds only an ordinary file named null, so a redirect to /dev/null
-// would keep what was written and read it back later in the call, and one to
-// /dev/stderr would write a stray file. The name resolves as the default
-// handler resolves it, so `null` in /dev and `/dev//null` count too.
+// openHandler opens other spellings of /dev/null, /dev/stdin, /dev/stdout and
+// /dev/stderr, such as `null` in /dev and `/dev//null`, as the interpreter
+// opens those exact paths. The runtime's /dev holds only an ordinary file
+// named null, so a redirect to it would keep what was written and read it back
+// later in the call, and one to the others would write a stray file.
 func openHandler() interp.OpenHandlerFunc {
 	open := interp.DefaultOpenHandler()
 	return func(ctx context.Context, name string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
@@ -372,35 +372,14 @@ func (s stdStream) WriteExternal(p []byte) (int, error) {
 // assignments such as PYTHONHOME=/usr/local/bin and exported shell variables,
 // with PWD set to dir: a command enters the directory PWD names, so it
 // follows the shell's directory whatever a script did to the variable.
-//
-// env yields a scope's variables after its parent's, so the last entry of a
-// name is the variable's current state, as lookups see it: a script's unset,
-// or a change that leaves the variable unexported or not a string, keeps an
-// inherited value from the command. As in interp's execEnv, and Bash, a local
-// variable without a value does not hide an outer one.
 func exportedEnv(env expand.Environ, dir string) []string {
-	values := map[string]string{}
-	seen := map[string]bool{}
-	var names []string
-	for name, vr := range env.Each {
-		switch {
-		case name == "PWD", !vr.IsSet() && vr.Local:
-		case vr.IsSet() && vr.Exported && vr.Kind == expand.String:
-			if !seen[name] {
-				seen[name] = true
-				names = append(names, name)
-			}
-			values[name] = vr.String()
-		default:
-			delete(values, name)
-		}
-	}
 	pairs := []string{"PWD=" + dir}
-	for _, name := range names {
-		if value, ok := values[name]; ok {
-			pairs = append(pairs, name+"="+value)
+	for name, vr := range env.Each {
+		if name != "PWD" && vr.IsSet() && vr.Exported && vr.Kind == expand.String {
+			pairs = append(pairs, name+"="+vr.Str)
 		}
 	}
+	slices.Sort(pairs)
 	return pairs
 }
 
@@ -550,8 +529,8 @@ options:
 		interp.Env(expand.ListEnviron(exportedEnv(hc.Env, hc.Dir)...)),
 		interp.Params(append(append(opts, "--"), params...)...),
 		// Take the calling interpreter's directory as it is, as a child
-		// process inherits its parent's: the Dir option, or none, would stat
-		// it or the process's start directory, and fail if either is gone.
+		// process inherits its parent's: the Dir option would fail if it is
+		// gone, and without one the shell would start somewhere else.
 		func(r *interp.Runner) error { r.Dir = hc.Dir; return nil },
 	)
 	if err != nil {

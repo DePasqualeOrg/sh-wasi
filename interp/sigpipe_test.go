@@ -64,3 +64,24 @@ set -e; true && false && true; echo "chain:$?"`
 		t.Fatalf("got %q, want %q", out.String(), want)
 	}
 }
+
+func TestPipelineKeepsItsPipeForBackgroundJobs(t *testing.T) {
+	t.Parallel()
+	src := `{ (for i in 1 2 3; do echo "$i"; done) & } | while read -r l; do echo "got:$l"; done
+{ { echo nested & } | while read -r l; do echo "$l" & done; } | while read -r l; do echo "got:$l"; done`
+	file, err := syntax.NewParser().Parse(strings.NewReader(src), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	r, err := New(StdIO(nil, &out, &out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Run(context.Background(), file); err != nil {
+		t.Fatalf("Run: %v; output %q", err, out.String())
+	}
+	if want := "got:1\ngot:2\ngot:3\ngot:nested\n"; out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+}

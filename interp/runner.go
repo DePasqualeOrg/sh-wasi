@@ -836,7 +836,7 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 			var wg sync.WaitGroup
 			var broken bool
 			wg.Go(func() {
-				r2.pipeElem(xctx, left, pw, nil)
+				r2.pipeElem(xctx, left, pw, out, nil)
 				r2.exitSubshell()
 				// The stage counts as broken only if its pipe broke while it
 				// ran. A job the stage started in the background shares that
@@ -856,7 +856,7 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 				r3 := r.subshell(false)
 				r3.loopDepth = r.loopDepth
 				r3.stdin = pr
-				r3.pipeElem(ctx, cm.Y, pr, handed)
+				r3.pipeElem(ctx, cm.Y, pr, pr, handed)
 				r3.exitSubshell()
 				r.exit = r3.exit
 				// Its background jobs are not the parent shell's,
@@ -871,7 +871,8 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 				r.pipeProcSubsts = append(r.pipeProcSubsts, r3.pipeProcSubsts...)
 			}
 			wg.Wait()
-			// This also stops any job the stage started in the background.
+			// The reading stage has ended, so this also stops any job
+			// the writing stage started which is still running.
 			stopX()
 			if broken && ctx.Err() == nil {
 				// The writer stopped as if killed by SIGPIPE: 128 + 13. Its
@@ -1279,10 +1280,11 @@ func (r *Runner) trapCallback(ctx context.Context, callback, name string) {
 }
 
 // pipeElem runs a pipeline element holding its end of the pipe,
-// which a nested pipeline hands to its last element.
-func (r *Runner) pipeElem(ctx context.Context, st *syntax.Stmt, end io.Closer, handed []*stmtHold) {
+// which a nested pipeline hands to its last element. The element uses that end
+// as stream, which is what a background job it starts is seen to share.
+func (r *Runner) pipeElem(ctx context.Context, st *syntax.Stmt, end io.Closer, stream any, handed []*stmtHold) {
 	n := len(r.holds)
-	h := r.hold(end, end)
+	h := r.hold(end, stream)
 	if stmts, ok := r.expandAlias(ctx, st); ok {
 		st = joinStmts(stmts, st.Pos())
 	}
@@ -2031,21 +2033,20 @@ type sigpipeWriter struct {
 	mu         sync.Mutex
 	readerGone bool
 	unread     int
-	broken     bool
+
+	// broken is not guarded by mu, so that a stage can end while a job it
+	// started is blocked in a write.
+	broken atomic.Bool
 }
 
-func (s *sigpipeWriter) isBroken() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.broken
-}
+func (s *sigpipeWriter) isBroken() bool { return s.broken.Load() }
 
 func (s *sigpipeWriter) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n, err := s.write(p)
 	if errors.Is(err, io.ErrClosedPipe) {
-		s.broken = true
+		s.broken.Store(true)
 		s.stop()
 	}
 	return n, err
