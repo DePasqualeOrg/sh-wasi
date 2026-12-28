@@ -15,7 +15,6 @@ import (
 	"math"
 	"os"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1966,9 +1965,8 @@ func (r *Runner) open(ctx context.Context, path string, flags int, mode os.FileM
 	if open := r.procSubsts.lookup(path); open != nil {
 		return open(ctx, flags)
 	}
-	if path == "/dev/null" && runtime.GOOS != "wasip1" {
+	if path == "/dev/null" {
 		// Not every filesystem has one, such as on Windows or a virtual one.
-		// The WASI host's is an ordinary file, so the open handler provides it.
 		return openDevNull(flags)
 	}
 	if fd := devFD(path); fd >= 0 {
